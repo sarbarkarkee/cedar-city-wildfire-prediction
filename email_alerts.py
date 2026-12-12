@@ -16,13 +16,14 @@ if (ROOT / ".env").exists():
                 setting_name.strip(), setting_value.strip().strip('"').strip("'")
             )
 RECIPIENT = os.getenv("ALERT_RECIPIENT", "")
+RECIPIENTS = list(dict.fromkeys(address.strip() for address in RECIPIENT.split(",") if address.strip()))
 
 
 def email_status():
     """Check local email settings without showing any password."""
     return {
         "recipient": RECIPIENT,
-        "configured": bool(os.getenv("SMTP_USER") and os.getenv("SMTP_PASSWORD")),
+        "configured": bool(os.getenv("SMTP_USER") and os.getenv("SMTP_PASSWORD") and RECIPIENTS),
         "enabled": os.getenv("EMAIL_ENABLED", "false").lower() == "true",
         "department_delivery": "disabled",
     }
@@ -37,10 +38,11 @@ def mail(alert):
             "status": "not_sent",
             "reason": "Email credentials or EMAIL_ENABLED are not configured",
         }
-    # Keep the recipient fixed to the project owner; departments are not contacted.
+    # Use a private, comma-separated recipient list; departments are not contacted.
     message = EmailMessage()
     message["From"] = os.environ["SMTP_USER"]
-    message["To"] = RECIPIENT
+    message["To"] = os.environ["SMTP_USER"]
+    message["Bcc"] = ", ".join(RECIPIENTS)
     message["Subject"] = (
         "[TEST] " if alert.get("test") else "[CEDAR FIRE PROTOTYPE] "
     ) + alert["title"]
@@ -59,7 +61,9 @@ def mail(alert):
             timeout=25,
         ) as email_server:
             email_server.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
-            email_server.send_message(message)
+            refused = email_server.send_message(message, to_addrs=RECIPIENTS)
+            if refused:
+                raise smtplib.SMTPRecipientsRefused(refused)
         result = {
             "status": "accepted_by_smtp",
             "at": now().isoformat(),
