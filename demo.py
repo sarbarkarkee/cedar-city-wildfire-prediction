@@ -321,7 +321,7 @@ def main(argv=None):
     ):
         from forecast import show_next_three_days
 
-        return show_next_three_days(send_email="--send-email" in arguments)
+        return show_next_three_days()
     live = "--live" in arguments
     print("CEDAR CITY WILDFIRE PREDICTION", flush=True)
     print(f"Area: Cedar City, Utah | {RADIUS}-mile radius")
