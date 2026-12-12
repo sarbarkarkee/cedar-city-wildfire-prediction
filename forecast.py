@@ -2,10 +2,11 @@
 
 import datetime as dt
 import json
+import uuid
 from core import ROOT, RADIUS, TZ, now, DataAgent, PredictionAgent, AlertAgent
 
 
-def show_next_three_days(send_email=False):
+def show_next_three_days(send_email=True):
     """Run the three agents and print one short result row for each day."""
     # Tomorrow is based on Cedar City time, not the computer server's timezone.
     first_date = dt.datetime.now(TZ).date() + dt.timedelta(days=1)
@@ -17,7 +18,14 @@ def show_next_three_days(send_email=False):
     prediction_agent = PredictionAgent()
     alert_agent = AlertAgent()
     predictions = []
-    old_alert_ids = {saved_alert["id"] for saved_alert in alert_agent.history()}
+    current_alerts = {}
+    original_emit = alert_agent.emit
+
+    def capture(kind, key, title, body, test=False):
+        current_alerts[(kind, key)] = (title, body)
+        return original_emit(kind, key, title, body, test)
+
+    alert_agent.emit = capture
     print("\nDate          Chance of a fire report    Risk alert")
     print("--------------------------------------------------")
     # Predict each day separately; do not reuse one probability for all days.
@@ -41,8 +49,7 @@ def show_next_three_days(send_email=False):
             chance_text = "Unavailable"
             alert_text = "Cannot decide"
         print(f"{target_date.isoformat()}    {chance_text:<26}{alert_text}")
-        if daily_prediction["status"] == "estimated":
-            alert_agent.evaluate(daily_data, daily_prediction)
+        alert_agent.evaluate(daily_data, daily_prediction)
     print("\nRisk alert level: 50% or higher.")
     print("Chance refers to any reported wildfire in the whole area, not one location.")
     print("Estimates use past weather and season; they are not official fire warnings.")
@@ -52,27 +59,32 @@ def show_next_three_days(send_email=False):
         print(
             "Some required weather readings could not be obtained. No replacement values were used."
         )
-    # Email is optional. Send only alerts created during this run.
+    # Send one status report per forecast run, including previously seen active alerts.
     if send_email:
         from email_alerts import mail
 
-        new_alerts = [
-            saved_alert
-            for saved_alert in alert_agent.history()
-            if saved_alert["id"] not in old_alert_ids
-        ]
-        for saved_alert in new_alerts:
-            email_status = mail(saved_alert)["status"]
-            print(
-                "Email:",
-                (
-                    "accepted by provider"
-                    if email_status == "accepted_by_smtp"
-                    else "not sent — check sender setup"
-                ),
-            )
-        if not new_alerts:
-            print("Email: no new alerts to send.")
+        sources = collected_data.get("sources", {})
+        incomplete = any(p["status"] != "estimated" for p in predictions) or any(
+            sources.get(name, {}).get("status") != "ok"
+            for name in ("NASA POWER", "NWS alerts", "NIFC WFIGS")
+        ) or any(w.get("scope") != "within radius" for w in collected_data.get("warnings", []))
+        if current_alerts:
+            title = "Wildfire alert detected"
+        elif incomplete:
+            title = "Fire alert status unavailable"
+        else:
+            title = "No fire alert at this time"
+        lines = [title, "", "Three-day regional forecast:"]
+        for i, prediction in enumerate(predictions):
+            date = first_date + dt.timedelta(days=i)
+            chance = f"{prediction['probability']:.1%}" if prediction['status'] == 'estimated' else 'Unavailable'
+            lines.append(f"{date}: {chance}")
+        for alert_title, body in current_alerts.values():
+            lines.extend(["", alert_title, body])
+        if incomplete:
+            lines.append("Some checks were incomplete; this is not an all-clear.")
+        report = {"id": uuid.uuid4().hex, "title": title, "body": "\n".join(lines)}
+        print("Email:", mail(report)["status"])
     else:
         print("Email: not sent.")
     # Save the latest results so the group can inspect them after the terminal run.
